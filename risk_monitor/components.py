@@ -82,7 +82,7 @@ def build_risk_map(
     lats = regions_df["centroid_lat"].astype(float)
     lons = regions_df["centroid_lon"].astype(float)
     center = [float(lats.mean()), float(lons.mean())]
-    m = folium.Map(location=center, zoom_start=5, tiles="cartodbpositron")
+    m = folium.Map(location=center, zoom_start=5, tiles="OpenStreetMap")
     for _, row in regions_df.iterrows():
         r = row["region"]
         lat, lon = float(row["centroid_lat"]), float(row["centroid_lon"])
