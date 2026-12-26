@@ -2,10 +2,6 @@
 
 Scores the risk of flood, fire, drought and landslide for 250 regions in 18 countries, from satellite and weather data. A dashboard shows where risk is elevated and explains why in one plain sentence.
 
-![Dashboard: Katima Mulilo in Namibia, with high flood and fire risk, and a world map of all regions](docs/dashboard.png)
-
-*Real output from the latest run (21 June 2026). Each map marker has four quarters, one per hazard: grey is no risk, yellow low, orange medium, red high.*
-
 ## How it works
 
 ```mermaid
