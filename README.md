@@ -1,6 +1,6 @@
 # Disaster Predictor
 
-Scores the risk of flood, fire, drought and landslide for 250 regions in 18 countries, from satellite and weather data. A dashboard shows where risk is elevated and explains why in one plain sentence.
+Scores the risk of flood, fire, drought and landslide for 250 regions in 18 countries, from satellite and weather data. A dashboard shows where risk is elevated and explains each case in two plain sentences: recent conditions and the week ahead.
 
 ![Dashboard: a world map coloured by each region's highest risk, a list of the most at-risk regions, and the scores, explanations and weather for Katima Mulilo in Namibia](docs/dashboard.png)
 
