@@ -2,6 +2,10 @@
 
 Scores the risk of flood, fire, drought and landslide for 250 regions in 18 countries, from satellite and weather data. A dashboard shows where risk is elevated and explains why in one plain sentence.
 
+![Dashboard: a world map coloured by each region's highest risk, a list of the most at-risk regions, and the scores, explanations and weather for Katima Mulilo in Namibia](docs/dashboard.png)
+
+*Real output from the latest full run (21 June 2026).*
+
 ## How it works
 
 ```mermaid

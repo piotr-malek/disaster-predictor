@@ -8,7 +8,6 @@ Run from the repository root::
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -28,23 +27,10 @@ from risk_monitor.bq_loaders import (
     load_regions,
     load_scores,
 )
-from risk_monitor.config import ELEVATED, HAZARD_HEX, HAZARDS, REPO_URL, VALIDATION_RESULTS
+from risk_monitor.config import ELEVATED, HAZARD_HEX, HAZARDS
 from risk_monitor.heuristics import as_sentence, lead_hazard, nearest_region, rank_regions
 
 EXPERIMENTAL = ("flood", "landslide")
-MODEL_NOTES = {
-    "fire": "Reliable at spotting current fire activity: satellite hotspots are both an input and the label.",
-    "drought": "Reproduces a rule-based definition built from rain, soil moisture and vegetation.",
-    "flood": "Weak: recorded floods are rare, so treat the scores as experimental.",
-    "landslide": "Only slightly better than chance, because recorded landslides are very rare.",
-}
-STEPS = [
-    ("1. Collect", "Airflow pulls ERA5-Land, VIIRS, Landsat and Open-Meteo data in 20 parallel tasks."),
-    ("2. Store", "BigQuery holds the daily weather, climate history and traits of every region."),
-    ("3. Score", "Four Random Forest models rate each hazard from none to high for every region."),
-    ("4. Explain", "A local LLM (Qwen3 14B on Ollama) describes the data behind each elevated score."),
-    ("5. Show", "This Streamlit page puts the scores, explanations and weather in one place."),
-]
 
 
 def scores_on(scores: pd.DataFrame, date: pd.Timestamp) -> dict:
@@ -151,13 +137,3 @@ with st.container(border=True, key="charts"):
             for column, (field, title, unit, color, bars) in zip(st.columns(2, gap="large"), pair):
                 with column:
                     ui.weather_chart(weather, field, title, unit, color, latest, bars)
-
-ui.heading("How it works", f"{len(scores):,} scores produced since {ui.day(scores['date'].min())} {scores['date'].min().year}.")
-ui.pipeline_steps(STEPS)
-
-ui.heading("How good the models are", "Tested on regions the models never saw in training. 0.5 is a coin flip, 1.0 is perfect.")
-validation = json.loads(VALIDATION_RESULTS.read_text())["by_hazard"]
-ui.model_table(
-    [{"hazard": h, "auc": validation[h]["roc_auc"], "note": MODEL_NOTES[h]} for h in sorted(HAZARDS, key=lambda h: -validation[h]["roc_auc"])]
-)
-ui.html(f'<p class="rm-small" style="margin-top:1rem">Code and full results: <a href="{REPO_URL}">{REPO_URL.removeprefix("https://")}</a></p>')

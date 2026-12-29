@@ -49,12 +49,8 @@ CSS = """
 .rm-table td {padding: .6rem .8rem .6rem 0; border: 0; border-bottom: 1px solid #eff1f4; vertical-align: top; line-height: 1.4;}
 .rm-table tr:last-child td {border-bottom: 0;}
 .rm-pill {white-space: nowrap; margin-right: .9rem;}
-.rm-steps {display: grid; grid-template-columns: repeat(5, 1fr); gap: .8rem;}
-.rm-steps b {display: block; margin-bottom: .2rem;}
-.rm-bar {position: relative; height: 8px; background: #e8eaee; border-radius: 4px; width: 9rem; margin-top: .45rem;}
-.rm-bar i {position: absolute; inset: 0 auto 0 0; border-radius: 4px; background: #465063;}
 h2.rm-h2 {font-size: 1.25rem; font-weight: 700; padding: 0; margin: 1.3rem 0 .1rem;}
-@media (max-width: 900px) {.rm-steps {grid-template-columns: 1fr;} .rm-head {display: block;} .rm-date {text-align: left; margin-top: .6rem;}}
+@media (max-width: 900px) {.rm-head {display: block;} .rm-date {text-align: left; margin-top: .6rem;}}
 </style>
 """
 
@@ -265,22 +261,3 @@ def history_chart(history: pd.DataFrame) -> None:
     cells = alt.Chart(data).encode(x=x, y=y, tooltip=tooltip)
     chart = cells.mark_rect(stroke="#fff", strokeWidth=2, cornerRadius=3).encode(color=alt.Color("fill:N", scale=None))
     st.altair_chart(_base(chart, "Risk at each assessment (stronger colour, higher risk)", 132), width="stretch", theme=None)
-
-
-def pipeline_steps(steps: List[tuple]) -> None:
-    html('<div class="rm-steps">' + "".join(
-        f'<div class="rm-card"><b>{escape(title)}</b><span class="rm-small">{escape(text)}</span></div>' for title, text in steps
-    ) + "</div>")
-
-
-def model_table(rows: List[dict]) -> None:
-    body = "".join(
-        f'<tr><td>{dot(r["hazard"])}{r["hazard"].title()}</td>'
-        f'<td><b>{r["auc"]:.2f}</b></td><td><div class="rm-bar"><i style="width:{max(r["auc"] - 0.5, 0) * 200:.0f}%"></i></div></td>'
-        f'<td>{escape(r["note"])}</td></tr>'
-        for r in rows
-    )
-    html(
-        '<div class="rm-card"><table class="rm-table"><thead><tr><th style="width:14%">Model</th><th style="width:8%">ROC AUC</th>'
-        f'<th style="width:16%">From chance to perfect</th><th>How to read it</th></tr></thead><tbody>{body}</tbody></table></div>'
-    )

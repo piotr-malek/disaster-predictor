@@ -34,5 +34,3 @@ ELEVATED = 2
 COUNTRY_LABELS = {"USA": "United States", "Moçambique": "Mozambique"}
 
 LOCAL_TEXTS_DIR = ROOT / "risk_monitor" / "data"
-VALIDATION_RESULTS = ROOT / "models" / "validation_results_v1_3.json"
-REPO_URL = "https://github.com/piotr-malek/disaster-predictor"
