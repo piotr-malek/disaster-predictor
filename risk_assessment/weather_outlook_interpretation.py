@@ -54,13 +54,15 @@ else:
 _PROMPT_RULES = (
     "Plain English hazard-dashboard lines. No quotation marks. "
     "No % or percentile/rank/climatology/baseline. No region names. "
-    "Avoid fixed windows (past week, next seven days); use recently/lately/ahead/soon."
+    "Use only the facts listed and never contradict them: near normal means near normal. "
+    "Rainfall comes without a seasonal comparison, so give the amount and do not call it high, low or unusual. "
+    "If the facts do not point to the hazard, just state them."
 )
 
 _METRIC_LABELS: Dict[str, str] = {
-    "precipitation_7d_sum_mm": "accumulated rainfall",
+    "precipitation_7d_sum_mm": "rain over the next 7 days",
     "precipitation_30d_sum_mm": "longer-run rainfall total",
-    "temperature_7d_max_C": "temperature (recent peak)",
+    "temperature_7d_max_C": "temperature peak",
     "sm1_mean": "surface soil moisture",
     "sm1_mean_14d": "soil moisture (smoothed)",
     "river_discharge_7d_sum_m3s": "cumulative river flow",
@@ -84,38 +86,52 @@ def _parallel_recent_forecast_enabled() -> bool:
     return v not in ("0", "false", "no")
 
 
-def _metric_line(key: str, entry: Any) -> Optional[str]:
+def _rank_in_words(rank: float) -> str:
+    if rank < 10:
+        return "far below normal for the season"
+    if rank < 30:
+        return "below normal for the season"
+    if rank <= 70:
+        return "near normal for the season"
+    if rank <= 90:
+        return "above normal for the season"
+    return "far above normal for the season"
+
+
+def _metric_line(key: str, entry: Any, *, forecast: bool = False) -> Optional[str]:
     if not isinstance(entry, dict):
         return None
-    pct = entry.get("percentile_approx")
-    if pct is None:
-        return None
     label = _METRIC_LABELS.get(key, key.replace("_", " "))
+    if key.startswith("precipitation"):
+        if not forecast:  # ERA5 precipitation_sum_mm holds metres, so its value is unusable here
+            return None
+        return f"- {label}: {float(entry['value']):.0f} mm" if entry.get("value") is not None else None
+    if key.startswith("temperature") and forecast:  # daily max, but the climatology is of daily means
+        return f"- highest temperature: {float(entry['value']):.0f}°C" if entry.get("value") is not None else None
     try:
-        rank = round(float(pct), 1)
-    except (TypeError, ValueError):
+        words = _rank_in_words(float(entry["percentile_approx"]))
+    except (KeyError, TypeError, ValueError):
         return None
-    val = entry.get("value")
-    unit = entry.get("unit") or ""
-    if val is not None and unit:
-        try:
-            v = float(val)
-            v_str = f"{v:.1f}" if abs(v) >= 10 else f"{v:.2f}"
-        except (TypeError, ValueError):
-            v_str = str(val)
-        return f"- {label}: value {v_str}{unit}; seasonal_rank_0_to_100={rank}"
-    return f"- {label}: seasonal_rank_0_to_100={rank} (no absolute value in data)"
+    return f"- {label}: {words}"
 
 
-def _outlook_to_bullet_block(outlook: dict) -> str:
-    lines: List[str] = []
+def _outlook_to_bullet_block(outlook: dict, *, forecast: bool = False, rain_line: str = "") -> str:
+    lines: List[str] = [rain_line] if rain_line else []
     for key, entry in (outlook or {}).items():
-        line = _metric_line(key, entry)
+        line = _metric_line(key, entry, forecast=forecast)
         if line:
             lines.append(line)
     if not lines:
         return "(No outlook metrics available.)"
     return "\n".join(lines)
+
+
+def _observed_rain_line(row) -> str:
+    days = 14 if str(row["disaster_type"]) == "drought" else 7
+    rain = row.get(f"rain_{days}d_mm")
+    if rain is None or pd.isna(rain):
+        return ""
+    return f"- rain over the last {days} days: {float(rain):.0f} mm"
 
 
 def _temperature_for_row(assessment_id: str, slot: str) -> float:
@@ -328,8 +344,8 @@ def _interpret_single_row(row) -> Optional[dict]:
         recent = json.loads(recent_raw) if isinstance(recent_raw, str) else (recent_raw or {})
         forecast = json.loads(forecast_raw) if isinstance(forecast_raw, str) else (forecast_raw or {})
 
-        recent_block = _outlook_to_bullet_block(recent)
-        forecast_block = _outlook_to_bullet_block(forecast)
+        recent_block = _outlook_to_bullet_block(recent, rain_line=_observed_rain_line(row))
+        forecast_block = _outlook_to_bullet_block(forecast, forecast=True)
         temp = _temperature_for_row(aid, "combined" if _combined_mode_enabled() else "recent")
 
         if _combined_mode_enabled():
@@ -387,8 +403,26 @@ def _eval_query_sql(project_id: str, dataset_id: str) -> str:
         WHERE risk_score > 1 AND recent_outlook IS NOT NULL
       )"""
     return f"""
-    SELECT date, region, disaster_type, risk_level, recent_outlook, forecast_outlook, assessment_id, created_at
+    WITH weather AS (
+      SELECT region_name AS region, date, ANY_VALUE(precipitation_sum) AS rain_mm
+      FROM `{project_id}.daily_ingestion.openmeteo_weather`
+      GROUP BY 1, 2
+    ),
+    rain AS (
+      SELECT
+        region,
+        date,
+        IF(COUNT(*) OVER last_7 = 7, SUM(rain_mm) OVER last_7, NULL) AS rain_7d_mm,
+        IF(COUNT(*) OVER last_14 = 14, SUM(rain_mm) OVER last_14, NULL) AS rain_14d_mm
+      FROM weather
+      WINDOW
+        last_7 AS (PARTITION BY region ORDER BY UNIX_DATE(date) RANGE BETWEEN 6 PRECEDING AND CURRENT ROW),
+        last_14 AS (PARTITION BY region ORDER BY UNIX_DATE(date) RANGE BETWEEN 13 PRECEDING AND CURRENT ROW)
+    )
+    SELECT date, region, disaster_type, risk_level, recent_outlook, forecast_outlook, assessment_id, created_at,
+      rain_7d_mm, rain_14d_mm
     FROM `{project_id}.{dataset_id}.daily_evaluation`
+    LEFT JOIN rain USING (region, date)
     WHERE risk_score > 1
       AND recent_outlook IS NOT NULL
       AND assessment_id IS NOT NULL

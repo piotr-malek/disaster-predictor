@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+import sys
 from typing import Optional
 
 import pandas as pd
@@ -11,19 +11,18 @@ import streamlit as st
 
 from risk_monitor.config import (
     CACHE_TTL_SEC,
-    HAZARDS,
+    COUNTRY_LABELS,
     INGESTION_DATASET,
+    LOCAL_TEXTS_DIR,
     PROJECT_ID,
     REGIONS_DATASET,
     REGIONS_TABLE,
     RISK_DATASET,
+    ROOT,
 )
 
-_ROOT = Path(__file__).resolve().parent.parent
-import sys
-
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from utils.bq_utils import load_from_bigquery
 
@@ -31,244 +30,111 @@ from utils.bq_utils import load_from_bigquery
 def _project_id() -> str:
     if PROJECT_ID:
         return PROJECT_ID
-    with open(_ROOT / "config" / "service_account.json") as f:
+    with open(ROOT / "config" / "service_account.json") as f:
         return json.load(f)["project_id"]
 
 
 def _sql_str(s: str) -> str:
-    return s.replace("\\", "\\\\").replace("'", "''")
+    return s.replace("\\", "\\\\").replace("'", "\\'")
 
 
-@st.cache_data(ttl=CACHE_TTL_SEC)
+def _query(sql: str) -> pd.DataFrame:
+    df = load_from_bigquery(sql, project_id=_project_id())
+    if df is None:
+        return pd.DataFrame()
+    if "date" in df.columns:
+        df["date"] = pd.to_datetime(df["date"]).dt.normalize()
+    return df
+
+
+@st.cache_data(ttl=CACHE_TTL_SEC, show_spinner=False)
 def load_regions() -> pd.DataFrame:
-    pid = _project_id()
-    base = f"""
+    df = _query(f"""
     SELECT
       region,
-      parent_region,
-      centroid_lat,
-      centroid_lon,
-      lon_min,
-      lat_min,
-      lon_max,
-      lat_max
-    FROM `{pid}.{REGIONS_DATASET}.{REGIONS_TABLE}`
-    ORDER BY region
-    """
-    ext = f"""
-    SELECT
-      region,
-      parent_region,
-      country,
-      centroid_lat,
-      centroid_lon,
-      lon_min,
-      lat_min,
-      lon_max,
-      lat_max
-    FROM `{pid}.{REGIONS_DATASET}.{REGIONS_TABLE}`
-    ORDER BY region
-    """
-    try:
-        df = load_from_bigquery(ext, project_id=pid)
-    except Exception:
-        df = load_from_bigquery(base, project_id=pid)
-    if df is None or df.empty:
-        return pd.DataFrame()
-    if "country" in df.columns:
-        df["country"] = df["country"].fillna(df["parent_region"])
-    else:
-        df["country"] = df["parent_region"]
-    m = df["centroid_lat"].isna() | df["centroid_lon"].isna()
-    if m.any():
-        df.loc[m, "centroid_lat"] = (df.loc[m, "lat_min"] + df.loc[m, "lat_max"]) / 2.0
-        df.loc[m, "centroid_lon"] = (df.loc[m, "lon_min"] + df.loc[m, "lon_max"]) / 2.0
+      COALESCE(display_name, REPLACE(region, '_', ' ')) AS name,
+      COALESCE(country, parent_region) AS country,
+      COALESCE(centroid_lat, (lat_min + lat_max) / 2) AS lat,
+      COALESCE(centroid_lon, (lon_min + lon_max) / 2) AS lon
+    FROM `{_project_id()}.{REGIONS_DATASET}.{REGIONS_TABLE}`
+    ORDER BY country, name
+    """)
+    if not df.empty:
+        df["country"] = df["country"].replace(COUNTRY_LABELS)
     return df
 
 
-@st.cache_data(ttl=CACHE_TTL_SEC)
-def load_latest_evaluation_date() -> Optional[pd.Timestamp]:
-    pid = _project_id()
-    q = f"SELECT MAX(date) AS d FROM `{pid}.{RISK_DATASET}.daily_evaluation`"
-    df = load_from_bigquery(q, project_id=pid)
-    if df is None or df.empty or pd.isna(df.iloc[0]["d"]):
-        return None
-    return pd.to_datetime(df.iloc[0]["d"])
+@st.cache_data(ttl=CACHE_TTL_SEC, show_spinner=False)
+def load_scores() -> pd.DataFrame:
+    """Every score ever written: one row per date, region and hazard."""
+    return _query(f"""
+    SELECT date, region, disaster_type AS hazard, MAX(risk_score) AS score
+    FROM `{_project_id()}.{RISK_DATASET}.daily_evaluation`
+    GROUP BY 1, 2, 3
+    ORDER BY 1, 2, 3
+    """)
 
 
-@st.cache_data(ttl=CACHE_TTL_SEC)
-def load_evaluations_for_date(eval_date: str) -> pd.DataFrame:
-    pid = _project_id()
-    q = f"""
-    SELECT
-      assessment_id,
-      date,
-      region,
-      disaster_type,
-      ml_prediction,
-      risk_score,
-      risk_level,
-      recent_outlook,
-      forecast_outlook,
-      rolling_diagnostics
-    FROM `{pid}.{RISK_DATASET}.daily_evaluation`
+@st.cache_data(ttl=CACHE_TTL_SEC, show_spinner=False)
+def load_explanations(eval_date: str) -> pd.DataFrame:
+    """Newest LLM text per elevated score on one date, from BigQuery or the texts kept in the repo."""
+    stored = _query(f"""
+    SELECT region, disaster_type, recent_weather_interpretation, forecast_weather_interpretation, created_at
+    FROM `{_project_id()}.{RISK_DATASET}.weather_outlook`
     WHERE date = DATE('{eval_date}')
-    """
-    try:
-        df = load_from_bigquery(q, project_id=pid)
-    except Exception:
-        q_fallback = q.replace(",\n      rolling_diagnostics", "")
-        df = load_from_bigquery(q_fallback, project_id=pid)
-    if df is None:
-        return pd.DataFrame()
-    return df
-
-
-@st.cache_data(ttl=CACHE_TTL_SEC)
-def load_evaluation_history(region: str, start: str, end: str) -> pd.DataFrame:
-    pid = _project_id()
-    r = _sql_str(region)
-    q = f"""
-    SELECT date, region, disaster_type, risk_score, risk_level,
-           recent_outlook, forecast_outlook, assessment_id, rolling_diagnostics
-    FROM `{pid}.{RISK_DATASET}.daily_evaluation`
-    WHERE region = '{r}'
-      AND date >= DATE('{start}')
-      AND date <= DATE('{end}')
-    ORDER BY date ASC, disaster_type ASC
-    """
-    try:
-        df = load_from_bigquery(q, project_id=pid)
-    except Exception:
-        q2 = q.replace(", rolling_diagnostics", "")
-        df = load_from_bigquery(q2, project_id=pid)
-    if df is None:
-        return pd.DataFrame()
-    return df
-
-
-@st.cache_data(ttl=CACHE_TTL_SEC)
-def load_weather_outlook_for_assessments(assessment_ids: tuple) -> pd.DataFrame:
-    if not assessment_ids:
-        return pd.DataFrame()
-    pid = _project_id()
-    inner = ", ".join(f"'{_sql_str(aid)}'" for aid in assessment_ids)
-    q = f"""
-    SELECT assessment_id, recent_weather_interpretation, forecast_weather_interpretation,
-           region, disaster_type, date, risk_level
-    FROM `{pid}.{RISK_DATASET}.weather_outlook`
-    WHERE assessment_id IN ({inner})
-    """
-    df = load_from_bigquery(q, project_id=pid)
-    if df is None:
-        return pd.DataFrame()
-    return df
-
-
-@st.cache_data(ttl=CACHE_TTL_SEC)
-def load_change_log(region: str, ref_date: str, hazard: str = "all") -> pd.DataFrame:
-    pid = _project_id()
-    r = _sql_str(region)
-    haz_clause = ""
-    if hazard and hazard != "all":
-        haz_clause = f" AND disaster_type = '{_sql_str(hazard)}'"
-    q = f"""
-    WITH ref AS (
-      SELECT MAX(date) AS d FROM `{pid}.{RISK_DATASET}.daily_evaluation`
-    ),
-    ev AS (
-      SELECT
-        e.date,
-        e.region,
-        e.disaster_type,
-        e.risk_score,
-        LAG(e.risk_score) OVER (
-          PARTITION BY e.region, e.disaster_type ORDER BY e.date
-        ) AS prev_score
-      FROM `{pid}.{RISK_DATASET}.daily_evaluation` e, ref
-      WHERE e.region = '{r}'
-        {haz_clause}
-        AND e.date >= DATE_SUB((SELECT d FROM ref), INTERVAL 14 DAY)
+    """)
+    local = LOCAL_TEXTS_DIR / f"weather_outlook_{eval_date}.csv"  # BigQuery is read-only while billing is off
+    if local.exists():
+        stored = pd.concat([stored, pd.read_csv(local, parse_dates=["created_at"])])
+    return (
+        stored.sort_values("created_at")
+        .drop_duplicates(["region", "disaster_type"], keep="last")
+        .rename(columns={
+            "disaster_type": "hazard",
+            "recent_weather_interpretation": "recent",
+            "forecast_weather_interpretation": "ahead",
+        })[["region", "hazard", "recent", "ahead"]]
     )
-    SELECT date, region, disaster_type, risk_score, prev_score
-    FROM ev
-    WHERE prev_score IS NOT NULL AND risk_score != prev_score
-    ORDER BY date DESC
-    LIMIT 8
-    """
-    df = load_from_bigquery(q, project_id=pid)
-    if df is None:
-        return pd.DataFrame()
-    return df
 
 
-@st.cache_data(ttl=CACHE_TTL_SEC)
-def load_era5_window(region: str, start: str, end: str) -> pd.DataFrame:
+@st.cache_data(ttl=CACHE_TTL_SEC, show_spinner=False)
+def load_region_weather(region: str, start: str) -> pd.DataFrame:
+    """Daily observations for one region, from Open-Meteo and VIIRS."""
     pid = _project_id()
     r = _sql_str(region)
-    q = f"""
-    SELECT date, region,
-           temp_2m_mean_C, precipitation_sum_mm, sm1_mean, sm2_mean
-    FROM `{pid}.{INGESTION_DATASET}.era5`
-    WHERE region = '{r}'
-      AND date >= '{start}' AND date <= '{end}'
-    ORDER BY date ASC
-    """
-    df = load_from_bigquery(q, project_id=pid)
-    if df is None:
-        return pd.DataFrame()
-    return df
+    return _query(f"""
+    WITH weather AS (
+      SELECT
+        date,
+        ANY_VALUE(precipitation_sum) AS rain_mm,
+        ANY_VALUE(temperature_2m_max) AS temp_max_c,
+        MAX(river_discharge) AS river_m3s
+      FROM `{pid}.{INGESTION_DATASET}.openmeteo_weather`
+      WHERE region_name = '{r}' AND date >= DATE('{start}')
+      GROUP BY 1
+    ),
+    fires AS (
+      SELECT DATE(date) AS date, MAX(IF(region = '{r}', hotspot_count, NULL)) AS hotspots
+      FROM `{pid}.{INGESTION_DATASET}.viirs`
+      WHERE DATE(date) >= DATE('{start}')
+      GROUP BY 1
+      HAVING SUM(hotspot_count) > 0 -- failed VIIRS downloads were stored as zeros for every region
+    )
+    SELECT date, rain_mm, temp_max_c, river_m3s, hotspots
+    FROM weather
+    FULL JOIN fires USING (date)
+    ORDER BY date
+    """)
 
 
-@st.cache_data(ttl=CACHE_TTL_SEC)
-def load_openmeteo_window(region: str, start: str, end: str) -> pd.DataFrame:
-    pid = _project_id()
-    r = _sql_str(region)
-    q = f"""
-    SELECT date, region_name AS region, river_discharge
-    FROM `{pid}.{INGESTION_DATASET}.openmeteo_weather`
-    WHERE region_name = '{r}'
-      AND date >= '{start}' AND date <= '{end}'
-    ORDER BY date ASC
-    """
-    df = load_from_bigquery(q, project_id=pid)
-    if df is None:
-        return pd.DataFrame()
-    return df
+def latest_full_date(scores: pd.DataFrame) -> Optional[pd.Timestamp]:
+    """Latest date on which every region was scored (some runs covered only part of them)."""
+    dates = full_dates(scores)
+    return dates[-1] if dates else None
 
 
-@st.cache_data(ttl=CACHE_TTL_SEC)
-def load_forecast_weather(region: str, anchor: str) -> pd.DataFrame:
-    """Next 7 days after anchor from openmeteo_forecast (weather only, not ML risk)."""
-    pid = _project_id()
-    r = _sql_str(region)
-    end = pd.to_datetime(anchor) + pd.Timedelta(days=8)
-    q = f"""
-    SELECT date, region_name AS region,
-           temperature_2m_max, precipitation_sum, sm1_mean, sm2_mean, river_discharge
-    FROM `{pid}.{INGESTION_DATASET}.openmeteo_forecast`
-    WHERE region_name = '{r}'
-      AND date > DATE('{anchor}')
-      AND date <= DATE('{end.isoformat()[:10]}')
-    ORDER BY date ASC
-    """
-    try:
-        df = load_from_bigquery(q, project_id=pid)
-    except Exception:
-        q2 = q.replace("sm1_mean, sm2_mean, river_discharge", "precipitation_sum")
-        df = load_from_bigquery(q2, project_id=pid)
-    if df is None:
-        return pd.DataFrame()
-    return df
-
-
-def clear_loader_cache() -> None:
-    load_regions.clear()
-    load_latest_evaluation_date.clear()
-    load_evaluations_for_date.clear()
-    load_evaluation_history.clear()
-    load_weather_outlook_for_assessments.clear()
-    load_change_log.clear()
-    load_era5_window.clear()
-    load_openmeteo_window.clear()
-    load_forecast_weather.clear()
+def full_dates(scores: pd.DataFrame) -> list:
+    if scores.empty:
+        return []
+    covered = scores.groupby("date")["region"].nunique()
+    return sorted(covered[covered == covered.max()].index)

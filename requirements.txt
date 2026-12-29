@@ -13,7 +13,7 @@ openmeteo-requests
 timezonefinder
 h3>=4.4.2
 requests-cache
-streamlit>=1.28.0
+streamlit>=1.50
 folium>=0.14.0
 streamlit-folium>=0.15.0
 ollama

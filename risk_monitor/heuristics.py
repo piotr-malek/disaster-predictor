@@ -1,138 +1,46 @@
-"""Pure helpers for trend / outlook labels and map styling (unit-testable)."""
+"""Pure helpers for ranking, selection and labels (unit-testable)."""
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Tuple
+from typing import Dict, List, Optional
 
-from risk_monitor.config import RISK_HEX
-
-
-def risk_color_hex(score: Optional[int]) -> str:
-    if score is None or score < 0:
-        return RISK_HEX[0]
-    return RISK_HEX.get(min(3, max(0, int(score))), RISK_HEX[0])
+from risk_monitor.config import ELEVATED, HAZARDS, RISK_LABELS
 
 
-def trend_label(current: Optional[int], previous: Optional[int]) -> str:
-    if current is None or previous is None:
-        return "—"
-    if current > previous:
-        return "↑ Up"
-    if current < previous:
-        return "↓ Down"
-    return "→ Stable"
+def lead_hazard(scores: Dict[str, int]) -> Optional[str]:
+    """Hazard with the highest elevated score; ties go to the earlier one in HAZARDS."""
+    elevated = [h for h in HAZARDS if scores.get(h, 0) >= ELEVATED]
+    return max(elevated, key=lambda h: scores[h], default=None)
 
 
-def _mean_percentile_diff(recent: Dict[str, Any], forecast: Dict[str, Any]) -> Optional[float]:
-    diffs = []
-    for k in set(recent or {}) & set(forecast or {}):
-        ra = recent.get(k)
-        fa = forecast.get(k)
-        if not isinstance(ra, dict) or not isinstance(fa, dict):
-            continue
-        rp = ra.get("percentile_approx")
-        fp = fa.get("percentile_approx")
-        if rp is None or fp is None:
-            continue
-        try:
-            diffs.append(float(fp) - float(rp))
-        except (TypeError, ValueError):
-            continue
-    if not diffs:
-        return None
-    return sum(diffs) / len(diffs)
+def rank_regions(scores_by_region: Dict[str, Dict[str, int]], hazard: Optional[str] = None) -> List[str]:
+    """Regions with an elevated score, worst first; one hazard's score leads when given."""
+    def sort_key(region: str):
+        s = scores_by_region[region]
+        lead = s.get(hazard, 0) if hazard else 0
+        return (-lead, -sum(s.values()), [-s.get(h, 0) for h in HAZARDS], region)
+
+    kept = [
+        r for r, s in scores_by_region.items()
+        if (s.get(hazard, 0) if hazard else max(s.values(), default=0)) >= ELEVATED
+    ]
+    return sorted(kept, key=sort_key)
 
 
-def outlook_heuristic(
-    recent_outlook: Optional[Dict],
-    forecast_outlook: Optional[Dict],
-    trend_fallback: str,
-) -> str:
-    """
-    Compare shared keys' percentile_approx between recent and forecast JSON.
-    Positive mean delta → conditions trending worse vs climatology in forecast window.
-    """
-    r = recent_outlook or {}
-    f = forecast_outlook or {}
-    m = _mean_percentile_diff(r, f)
-    if m is None:
-        return trend_fallback
-    if m > 3.0:
-        return "Outlook: worsening"
-    if m < -3.0:
-        return "Outlook: improving"
-    return "Outlook: stable"
+def change_label(current: int, previous: Optional[int]) -> str:
+    if previous is None or current == previous:
+        return ""
+    direction = "up" if current > previous else "down"
+    return f"{direction} from {RISK_LABELS[previous].lower()}"
 
 
-def default_hazard_focus(
-    scores: Dict[str, int],
-    tie_order: Tuple[str, ...],
-) -> str:
-    """Pick hazard with max score; tie-break by tie_order."""
-    if not scores:
-        return tie_order[0]
-    best = max(scores.values())
-    for h in tie_order:
-        if scores.get(h, -1) == best:
-            return h
-    return tie_order[0]
+def as_sentence(text: Optional[str]) -> str:
+    text = (text or "").strip()
+    return text[:1].upper() + text[1:] + ("" if not text or text[-1] in ".!?" else ".")
 
 
-def parse_outlook_json(raw: Any) -> Dict:
-    import json
-
-    if raw is None or (isinstance(raw, float) and str(raw) == "nan"):
-        return {}
-    if isinstance(raw, dict):
-        return raw
-    if isinstance(raw, str):
-        s = raw.strip()
-        if not s or s == "{}":
-            return {}
-        try:
-            return json.loads(s)
-        except json.JSONDecodeError:
-            return {}
-    return {}
-
-
-def extract_percentile_series(
-    history_rows: list,
-    metric_key: str,
-) -> list:
-    """history_rows: list of dicts with 'recent_outlook' JSON string or dict."""
-    out = []
-    for row in history_rows:
-        o = parse_outlook_json(row.get("recent_outlook"))
-        entry = o.get(metric_key)
-        if isinstance(entry, dict) and entry.get("percentile_approx") is not None:
-            try:
-                out.append(float(entry["percentile_approx"]))
-            except (TypeError, ValueError):
-                out.append(None)
-        else:
-            out.append(None)
-    return out
-
-
-def nearest_region(
-    lat: float,
-    lon: float,
-    regions: list,
-) -> Optional[str]:
-    """regions: iterable of dicts with centroid_lat, centroid_lon, region."""
+def nearest_region(lat: float, lon: float, regions: list) -> Optional[str]:
+    """regions: iterable of dicts with lat, lon, region."""
     if lat is None or lon is None or not regions:
         return None
-    best_r = None
-    best_d = None
-    for r in regions:
-        try:
-            plat = float(r["centroid_lat"])
-            plon = float(r["centroid_lon"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        d = (plat - lat) ** 2 + (plon - lon) ** 2
-        if best_d is None or d < best_d:
-            best_d = d
-            best_r = r["region"]
-    return best_r
+    return min(regions, key=lambda r: (r["lat"] - lat) ** 2 + (r["lon"] - lon) ** 2)["region"]
